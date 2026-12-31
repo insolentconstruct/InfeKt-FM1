@@ -148,6 +148,27 @@ for (const [back, want] of [["FM-1_7010400", "done"], ["FM-1_7010300", "mismatch
   let caught = false;
   try { checkUfw(bad); } catch (_) { caught = true; }
   check(ok && caught, "checkUfw: the package passes, one flipped bit does not");
+  /* made-up packages: a part besides flash.bin and ota.bin with a checksum that does not match, as in the maker's V16 */
+  const ciph = (b) => { for (let i = 0, k = 0xFFFF; i < b.length; i++) { b[i] ^= k & 0xFF; k = ((k << 1) ^ (k & 0x8000 ? 0x1021 : 0)) & 0xFFFF; } return b; };
+  const crc = (d) => { let c = 0; for (const x of d) { c ^= x << 8; for (let k = 0; k < 8; k++) c = (c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1) & 0xFFFF; } return c; };
+  const make = (parts) => {                      /* parts: [type, length, checksum right?, offset past the end?] */
+    const at = 0x40 + parts.length * 0x50, im = new Uint8Array(at + parts.reduce((n, p) => n + p[1], 0)).map((_, i) => i * 7 + (i >> 8));
+    let off = at;
+    parts.forEach(([type, len, good, past], i) => {
+      const e = new Uint8Array(0x50), v = new DataView(e.buffer), o = past ? im.length : off;
+      v.setUint16(0, type, true); v.setUint16(4, crc(im.subarray(off, off + len)) ^ (good ? 0 : 1), true);
+      v.setUint32(8, o, true); v.setUint32(12, len, true);
+      im.set(ciph(e), 0x40 + i * 0x50); off += len;
+    });
+    const h = new Uint8Array(0x40), v = new DataView(h.buffer);
+    v.setUint16(8, parts.length, true); v.setUint16(2, crc(im.subarray(0x40, at)), true); v.setUint16(0, crc(h.subarray(2)), true);
+    im.set(ciph(h), 0);
+    return im;
+  };
+  const takes = (parts) => { try { checkUfw(make(parts)); return true; } catch (_) { return false; } };
+  check(takes([[0, 900, 1], [52, 60, 0], [100, 300, 1], [161, 40, 0]]), "checkUfw: other parts' checksums do not count (the maker's V16)");
+  check(!takes([[0, 900, 0], [100, 300, 1]]) && !takes([[0, 900, 1], [100, 300, 0]]), "checkUfw: flash.bin's and ota.bin's do");
+  check(!takes([[0, 900, 1], [52, 60, 0, 1], [100, 300, 1]]), "checkUfw: a part past the file's end is damage");
 }
 
 // ==== m-bootloader (installer_boot_test.mjs) ====
